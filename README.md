@@ -46,8 +46,9 @@ A single-page, searchable database of every episode of *The Rest Is History*, or
 | `scripts/build_data.py` | Merges the RSS feed with the classifications into `data/episodes.json`. |
 | `scripts/fetch_feed.py` | Small helper for inspecting the raw feed. |
 | `data/downloads.json` | Written by the page. The shared download list. |
-| `data/listened.json` | Generated. Your Apple Podcasts history (heard and part-heard), published with the site. |
-| `scripts/export_listened.py` | Reads the Mac's Podcasts database and writes `data/listened.json`. |
+| `data/listened.json` | Generated. Your Apple Podcasts and Overcast history (heard and part-heard), published with the site. |
+| `scripts/export_listened.py` | Reads the Mac's Podcasts database, adds Overcast, and writes `data/listened.json`. |
+| `scripts/overcast_state.py` | Downloads Overcast's "All data" export with the sign-in Chrome already holds (the cookie is read at run time, never stored). Heard in either app counts as heard; part-heard keeps the furthest position. Any failure falls back to Apple alone; `--no-overcast` skips it. |
 | `scripts/sync-listened.command` | Double-click version of the above, with a push. |
 | `scripts/data_unchanged.py` | Lets the nightly job skip a commit when nothing really changed. |
 | `.github/workflows/update-episodes.yml` | Rebuilds and commits the data nightly. |

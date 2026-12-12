@@ -154,6 +154,7 @@ def main():
                     help="encrypt it with your passphrase (the page then has to be unlocked on each browser)")
     ap.add_argument("--stats", action="store_true",
                     help="print how far into each unfinished episode the play position is (no titles)")
+    ap.add_argument("--no-overcast", action="store_true", help="use Apple Podcasts only")
     args = ap.parse_args()
     args.plain = not args.encrypt
 
@@ -200,11 +201,33 @@ def main():
               and head > partial.get(key, [0])[0]):       # several rows can match one episode
             partial[key] = [int(head), int(dur), when]
 
+    # Overcast (since 2026-12-12): heard in either app counts as heard; for unfinished episodes
+    # keep the furthest position. Any Overcast failure leaves Apple's result untouched.
+    source = "apple-podcasts"
+    if not args.no_overcast:
+        from overcast_state import read_overcast, match_overcast
+        rows = read_overcast()
+        if rows is not None:
+            source = "apple-podcasts+overcast"
+            om, ou = match_overcast(rows, episodes)
+            for keys, r in om:
+                for k in keys:
+                    if r["played"]:
+                        # keep Apple's date: Overcast's is when it was marked (all 121 were
+                        # marked on 2026-12-12), not when it was heard
+                        listened.setdefault(k, r["when"])
+                        partial.pop(k, None)
+                    elif (k not in listened and r["progress"] >= PARTIAL_MIN_SECONDS
+                          and r["progress"] > partial.get(k, [0])[0]):
+                        partial[k] = [r["progress"], int(feed_dur.get(k, 0)), r["when"]]
+            print(f"Overcast: {len(rows)} episodes read, {sum(r['played'] for r in rows)} played, "
+                  f"{len(ou)} not matched to the site")
+
     if args.stats:
         print_stats(fracs)
 
     payload = {"generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-               "source": "apple-podcasts", "listened": listened, "partial": partial}
+               "source": source, "listened": listened, "partial": partial}
     out = ROOT / "data" / "listened.json"
 
     if args.plain:
