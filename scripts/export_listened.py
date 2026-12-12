@@ -89,7 +89,9 @@ def read_play_state():
     state = {"state": pick(["ZPLAYSTATE", "ZPLAYSTATUS"]), "plays": pick(["ZPLAYCOUNT"]),
              "head": pick(["ZPLAYHEAD", "ZPLAYHEADPOSITION", "ZPLAYPOSITION"]),
              "dur": pick(["ZDURATION"]),
-             "played": pick(["ZLASTDATEPLAYED", "ZLASTPLAYEDDATE", "ZPLAYSTATEMANUALLYSET"])}
+             "played": pick(["ZLASTDATEPLAYED", "ZLASTPLAYEDDATE", "ZPLAYSTATEMANUALLYSET"]),
+             "hbp": pick(["ZHASBEENPLAYED"]), "marked": pick(["ZMARKASPLAYED"]),
+             "markdate": pick(["ZLASTUSERMARKEDASPLAYEDDATE"])}
     sel = [f"e.{c} AS u_{c}" for c in url_cols] + [f"e.{c} AS g_{c}" for c in guid_cols] + \
           [f"e.{c} AS t_{c}" for c in title_cols] + \
           [f"{('e.'+v[0]) if v else 'NULL'} AS {k}" for k, v in state.items()]
@@ -115,7 +117,8 @@ def read_play_state():
                     "guids": [d[k] for k in d if k.startswith("g_") and d[k]],
                     "titles": [d[k] for k in d if k.startswith("t_") and d[k]],
                     "state": d["state"], "plays": d["plays"], "head": d["head"],
-                    "dur": d["dur"], "played": d["played"]})
+                    "dur": d["dur"], "played": d["played"],
+                    "hbp": d["hbp"], "marked": d["marked"], "markdate": d["markdate"]})
     return out
 
 
@@ -183,7 +186,11 @@ def main():
         dur, head = r["dur"] or feed_dur.get(key, 0), r["head"] or 0
         when = r["played"]
         when = int((CORE_DATA_EPOCH + when) * 1000) if when else 0
-        heard = (r["state"] == 2) or (r["plays"] or 0) > 0 or (dur and head >= dur * 0.95)
+        # ZPLAYSTATE 2 means "new, unplayed" (the row also sits in the Unplayed tab), NOT played:
+        # counting it added 81 unheard episodes until 2026-12-12. Heard = a counted play, Apple's
+        # has-been-played or marked-as-played flags, or a playhead at the end.
+        heard = ((r["plays"] or 0) > 0 or bool(r["hbp"]) or bool(r["marked"]) or bool(r["markdate"])
+                 or bool(dur and head >= dur * 0.95))
         if dur and head > 0:
             fracs.append((head / dur, bool(heard), head))
         if heard:
