@@ -10012,6 +10012,32 @@
   "theme2": "Empire & Colonialism",
   "title": "725. The Death of Captain Cook: At World’s End (Part 1)"
  },
+ "n727": {
+  "confidence": "medium",
+  "end": 1901,
+  "era": "Across the Ages",
+  "region": "Global",
+  "series": "Age of Extinction",
+  "start": -40000,
+  "strand": "Origins & the Ancient Near East",
+  "subject": "Mammoths and the Ice Age giants: their extinction, medieval ideas about their bones, and Eugene Pfizenmayer's hunt for them",
+  "theme": "Science, Medicine & Technology",
+  "theme2": "Everyday Life & Society",
+  "title": "727. Age of Extinction: The Last Beast of the Ice Age (Part 1)"
+ },
+ "n728": {
+  "confidence": "medium",
+  "end": 1865,
+  "era": "Empires & Enlightenment",
+  "region": "Africa",
+  "series": "Age of Extinction",
+  "start": 1598,
+  "strand": "Science, Medicine & Invention",
+  "subject": "The dodo of Mauritius: discovery, extinction, myths, and what it taught the Victorians about extinction",
+  "theme": "Science, Medicine & Technology",
+  "theme2": "Empire & Colonialism",
+  "title": "728. Age of Extinction: The Strangest Creature of All Time (Part 2)"
+ },
  "n73": {
   "apple": "podcasts://podcasts.apple.com/us/podcast/episode/id1537788786?i=1000528333645",
   "confidence": "low",

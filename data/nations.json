@@ -489,6 +489,12 @@
    "United Kingdom",
    "France",
    "Germany"
+  ],
+  "n727": [
+   "Worldwide"
+  ],
+  "n728": [
+   "Mauritius"
   ]
  },
  "series": {
@@ -1687,6 +1693,7 @@
   "Caribbean": "Latin America",
   "Australia": "Oceania",
   "Hawaii": "Oceania",
-  "Worldwide": "Global"
+  "Worldwide": "Global",
+  "Mauritius": "Africa"
  }
 }
