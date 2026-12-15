@@ -101,7 +101,7 @@ _JS = """const fs=require('fs');const h=fs.readFileSync(process.argv[1],'utf8');
 const a=h.indexOf('const FAMS='),b=h.indexOf('\\n',h.indexOf('const PREFER='));
 const {FAMS,STREAMS,PREFER}=new Function(h.slice(a,b)+';return {FAMS,STREAMS,PREFER};')();
 console.log(JSON.stringify({fams:FAMS.map(f=>f[0]),prefer:PREFER,
- streams:STREAMS.map(s=>({id:s.id,fam:s.fam,y:s.y,tags:s.tags}))}));"""
+ streams:STREAMS.map(s=>({id:s.id,name:s.name,fam:s.fam,y:s.y,tags:s.tags}))}));"""
 
 
 @functools.lru_cache(maxsize=1)
@@ -120,10 +120,11 @@ def family_tree():
     return tree
 
 
-def families_of(e):
-    """The map's rule: each place tag goes to the first stream that takes it and is open in the episode's year."""
+def streams_of(e):
+    """The map's rule: each place tag goes to the first stream that takes it and is open in the episode's year.
+    Returns {"Family – Stream", ...}."""
     t = family_tree()
-    fams = set()
+    out = set()
     for tag in e.get("c") or []:
         if tag in ("Worldwide", "Unassigned"):
             continue
@@ -134,14 +135,23 @@ def families_of(e):
             s = next((s for s in t["streams"] if tag in s["tags"] and s["y"][0] <= e["y0"] < s["y"][1]
                       and not (tag == "Rome" and s["id"] == "byz" and e["y0"] < 476)), None)
         if s:
-            fams.add(s["fam"])
-    return fams or {OTHER}
+            out.add(f'{s["fam"]} – {s.get("name") or s["id"]}')
+    return out
 
 
-def build(nation, include_heard=False, family=None):
+def families_of(e):
+    return {x.split(" – ")[0] for x in streams_of(e)} or {OTHER}
+
+
+def build(nation, include_heard=False, family=None, stream=False):
     eps = json.loads((ROOT / "data/episodes.json").read_text())["episodes"]
     heard = set(json.loads((ROOT / "data/listened.json").read_text()).get("listened", {}))
-    inside = (lambda e: family in families_of(e)) if family else (lambda e: nation in (e.get("c") or []))
+    if stream:
+        inside = lambda e: nation in streams_of(e)
+    elif family:
+        inside = lambda e: family in families_of(e)
+    else:
+        inside = lambda e: nation in (e.get("c") or [])
     pick = [e for e in eps if inside(e) and e.get("jk") != "x"
             and (include_heard or e["k"] not in heard)]
     pick.sort(key=lambda e: e["jx"])
@@ -206,7 +216,7 @@ def _feeds():
     return {k: (v if isinstance(v, dict) else {"id": v}) for k, v in ids.items()}
 
 
-def upload(slug, text, nation, unheard_only=False, family=False):
+def upload(slug, text, nation, unheard_only=False, family=False, stream=False):
     """Create or update a SECRET gist holding the feed. Returns the raw URL. Never prints the key."""
     ids = _feeds()
     fname = f"history-{slug}.xml"
@@ -226,7 +236,7 @@ def upload(slug, text, nation, unheard_only=False, family=False):
         sys.exit("Gist came back PUBLIC; stopping. Delete it on GitHub.")
     owner = g["owner"]["login"]
     raw = f"https://gist.githubusercontent.com/{owner}/{g['id']}/raw/{fname}"
-    ids[slug] = {"id": g["id"], "nation": nation, "unheard_only": unheard_only, "url": raw, "family": family}
+    ids[slug] = {"id": g["id"], "nation": nation, "unheard_only": unheard_only, "url": raw, "family": family, "stream": stream}
     GISTS.write_text(json.dumps(ids, indent=1))
     return raw
 
@@ -254,6 +264,8 @@ def main():
     ap.add_argument("--opml", action="store_true", help="write .claude/feeds/history-feeds.opml")
     ap.add_argument("--families", action="store_true",
                     help="one feed per family of the map trial, plus 'Everything else'")
+    ap.add_argument("--streams", action="store_true",
+                    help="one feed per map stream with --min (default 5) or more episodes")
     ap.add_argument("--refresh", action="store_true",
                     help="rebuild and re-upload every feed already uploaded (nightly sync)")
     ap.add_argument("--unheard-only", action="store_true",
@@ -265,6 +277,8 @@ def main():
     if a.opml and not a.nation and not a.min:
         path, n = write_opml()
         return print(f"Wrote {path.relative_to(ROOT)} with {n} feeds (private; do not share).")
+    if a.streams:
+        return all_streams(a.min or 5, a.unheard_only, a.upload)
     if a.families:
         return all_families(a.unheard_only, a.upload)
     if a.min and not a.nation:
@@ -329,6 +343,32 @@ def all_families(unheard_only, do_upload):
         print(f"Wrote {path.relative_to(ROOT)} with {n} feeds (private; do not share).")
 
 
+def all_streams(minimum, unheard_only, do_upload):
+    eps = json.loads((ROOT / "data/episodes.json").read_text())["episodes"]
+    count = {}
+    for e in eps:
+        if e.get("jk") != "x":
+            for x in streams_of(e):
+                count[x] = count.get(x, 0) + 1
+    order = {f: i for i, f in enumerate(family_tree()["fams"])}
+    names = sorted((x for x, c in count.items() if c >= minimum),
+                   key=lambda x: (order.get(x.split(" – ")[0], 99), -count[x]))
+    print(f"{len(names)} stream feeds ({minimum}+ episodes; smaller streams are in their family feed).")
+    for name in names:
+        try:
+            rows, missing, _, _ = build(name, not unheard_only, stream=True)
+            slug, text = rss(name, rows)
+            (OUT / f"{slug}.xml").write_text(text)
+            done = "uploaded" if do_upload and upload(slug, text, name, unheard_only, stream=True) else "built"
+            print(f"  {name}: {done}, {len(rows)} episodes"
+                  + (f"; no Club episode for {len(missing)}" if missing else ""))
+        except Exception as ex:
+            print(f"  {name}: FAILED ({type(ex).__name__}: {ex})")
+    if do_upload:
+        path, n = write_opml()
+        print(f"Wrote {path.relative_to(ROOT)} with {n} feeds (private; do not share).")
+
+
 def refresh():
     """Rebuild each uploaded feed; upload only when its content changed. Prints no addresses."""
     feeds = _feeds()
@@ -339,13 +379,13 @@ def refresh():
         nation = f.get("nation") or slug.replace("-", " ").title()
         try:
             fam = nation if f.get("family") else None
-            rows, missing, _, _ = build(nation, not f.get("unheard_only"), family=fam)
+            rows, missing, _, _ = build(nation, not f.get("unheard_only"), family=fam, stream=bool(f.get("stream")))
             _, text = rss(nation, rows)
             path = OUT / f"{slug}.xml"
             if path.exists() and path.read_text() == text:
                 print(f"History feed {nation}: unchanged ({len(rows)} episodes).")
                 continue
-            upload(slug, text, nation, bool(f.get("unheard_only")), family=bool(fam))
+            upload(slug, text, nation, bool(f.get("unheard_only")), family=bool(fam), stream=bool(f.get("stream")))
             path.write_text(text)
             print(f"History feed {nation}: uploaded ({len(rows)} episodes, {len(missing)} with no Club episode).")
         except Exception as ex:  # keep going; one feed failing must not stop the rest
