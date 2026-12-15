@@ -19,7 +19,7 @@ history in order. The feed is marked serial, which podcast apps show oldest firs
 Usage: python3 scripts/history_feeds.py --nation Ireland [--unheard-only] [--upload]
 Expected size: a feed of 5 to 60 episodes; a few seconds (two downloads).
 """
-import argparse, json, re, ssl, sys, urllib.request
+import argparse, json, re, ssl, sys, urllib.error, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
@@ -49,8 +49,16 @@ def _get(url, cookie=None):
     return urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=60, context=_ctx()).read()
 
 
-def club_items():
-    """[{title, url, type, length, dur, desc}] from the Club feed. Never prints the address."""
+import functools
+
+
+CLUB = OUT / "club.json"   # the Club feed address (holds the subscriber key); local, git-ignored
+
+
+def _club_feed_url(fresh=False):
+    """The Club feed address: kept locally so Overcast's export (rate-limited) is read only when needed."""
+    if not fresh and CLUB.exists():
+        return json.loads(CLUB.read_text())["url"]
     c = oc._cookie()
     if not c:
         sys.exit("No Overcast sign-in found in Chrome.")
@@ -59,7 +67,21 @@ def club_items():
                  if o.get("type") == "rss" and "rest is history club" in (o.get("title") or "").lower()), None)
     if not feed:
         sys.exit("The Club feed is not in the Overcast account.")
-    rss = ET.fromstring(_get(feed))
+    OUT.mkdir(parents=True, exist_ok=True)
+    CLUB.write_text(json.dumps({"url": feed}))
+    return feed
+
+
+@functools.lru_cache(maxsize=1)
+def club_items():
+    """[{title, url, type, length, dur, desc}] from the Club feed. Never prints the address."""
+    feed = _club_feed_url()
+    try:
+        body = _get(feed)
+    except urllib.error.HTTPError:          # address changed: ask Overcast again
+        feed = _club_feed_url(fresh=True)
+        body = _get(feed)
+    rss = ET.fromstring(body)
     items = []
     for it in rss.iter("item"):
         enc = it.find("enclosure")
@@ -71,10 +93,56 @@ def club_items():
     return items
 
 
-def build(nation, include_heard=False):
+# ---- families: the 12 groups of the map trial (.claude/spike/packed.html, local, a DRAFT family tree) ----
+MAP = ROOT / ".claude" / "spike" / "packed.html"
+TREE = OUT / "families.json"      # last tree read from the map; used if the map or node is unavailable
+OTHER = "Everything else"         # Worldwide, and places outside the years the map gives them
+_JS = """const fs=require('fs');const h=fs.readFileSync(process.argv[1],'utf8');
+const a=h.indexOf('const FAMS='),b=h.indexOf('\\n',h.indexOf('const PREFER='));
+const {FAMS,STREAMS,PREFER}=new Function(h.slice(a,b)+';return {FAMS,STREAMS,PREFER};')();
+console.log(JSON.stringify({fams:FAMS.map(f=>f[0]),prefer:PREFER,
+ streams:STREAMS.map(s=>({id:s.id,fam:s.fam,y:s.y,tags:s.tags}))}));"""
+
+
+@functools.lru_cache(maxsize=1)
+def family_tree():
+    import shutil, subprocess
+    node = shutil.which("node") or "/opt/homebrew/bin/node"
+    try:
+        r = subprocess.run([node, "-e", _JS, str(MAP)], capture_output=True, text=True, timeout=30, check=True)
+        tree = json.loads(r.stdout)
+        OUT.mkdir(parents=True, exist_ok=True)
+        TREE.write_text(json.dumps(tree))
+    except Exception:
+        if not TREE.exists():
+            raise
+        tree = json.loads(TREE.read_text())
+    return tree
+
+
+def families_of(e):
+    """The map's rule: each place tag goes to the first stream that takes it and is open in the episode's year."""
+    t = family_tree()
+    fams = set()
+    for tag in e.get("c") or []:
+        if tag in ("Worldwide", "Unassigned"):
+            continue
+        sid = next((sid for sid, frm in t["prefer"].get(tag, []) if e["y0"] >= frm), None)
+        if sid:
+            s = next((s for s in t["streams"] if s["id"] == sid), None)
+        else:
+            s = next((s for s in t["streams"] if tag in s["tags"] and s["y"][0] <= e["y0"] < s["y"][1]
+                      and not (tag == "Rome" and s["id"] == "byz" and e["y0"] < 476)), None)
+        if s:
+            fams.add(s["fam"])
+    return fams or {OTHER}
+
+
+def build(nation, include_heard=False, family=None):
     eps = json.loads((ROOT / "data/episodes.json").read_text())["episodes"]
     heard = set(json.loads((ROOT / "data/listened.json").read_text()).get("listened", {}))
-    pick = [e for e in eps if nation in (e.get("c") or []) and e.get("jk") != "x"
+    inside = (lambda e: family in families_of(e)) if family else (lambda e: nation in (e.get("c") or []))
+    pick = [e for e in eps if inside(e) and e.get("jk") != "x"
             and (include_heard or e["k"] not in heard)]
     pick.sort(key=lambda e: e["jx"])
     items = club_items()
@@ -138,7 +206,7 @@ def _feeds():
     return {k: (v if isinstance(v, dict) else {"id": v}) for k, v in ids.items()}
 
 
-def upload(slug, text, nation, unheard_only=False):
+def upload(slug, text, nation, unheard_only=False, family=False):
     """Create or update a SECRET gist holding the feed. Returns the raw URL. Never prints the key."""
     ids = _feeds()
     fname = f"history-{slug}.xml"
@@ -156,15 +224,36 @@ def upload(slug, text, nation, unheard_only=False):
         g = json.load(r)
     if g.get("public"):
         sys.exit("Gist came back PUBLIC; stopping. Delete it on GitHub.")
-    ids[slug] = {"id": g["id"], "nation": nation, "unheard_only": unheard_only}
-    GISTS.write_text(json.dumps(ids, indent=1))
     owner = g["owner"]["login"]
-    return f"https://gist.githubusercontent.com/{owner}/{g['id']}/raw/{fname}"
+    raw = f"https://gist.githubusercontent.com/{owner}/{g['id']}/raw/{fname}"
+    ids[slug] = {"id": g["id"], "nation": nation, "unheard_only": unheard_only, "url": raw, "family": family}
+    GISTS.write_text(json.dumps(ids, indent=1))
+    return raw
+
+
+def write_opml():
+    """All uploaded feeds in one OPML file for a single import into Overcast. Local and private."""
+    rows = []
+    for slug, f in sorted(_feeds().items(), key=lambda kv: kv[1].get("nation", kv[0])):
+        url = f.get("url")
+        if url:
+            t = escape(f"History in order: {f.get('nation', slug)}", {'"': "&quot;"})
+            rows.append(f'    <outline type="rss" text="{t}" title="{t}" xmlUrl="{escape(url, {chr(34): "&quot;"})}"/>')
+    path = OUT / "history-feeds.opml"
+    path.write_text('<?xml version="1.0" encoding="utf-8"?>\n<opml version="1.0">\n'
+                    '  <head><title>History in order</title></head>\n  <body>\n'
+                    + "\n".join(rows) + "\n  </body>\n</opml>\n")
+    return path, len(rows)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--nation")
+    ap.add_argument("--min", type=int, default=0,
+                    help="with --upload and no --nation: every nation with at least this many episodes")
+    ap.add_argument("--opml", action="store_true", help="write .claude/feeds/history-feeds.opml")
+    ap.add_argument("--families", action="store_true",
+                    help="one feed per family of the map trial, plus 'Everything else'")
     ap.add_argument("--refresh", action="store_true",
                     help="rebuild and re-upload every feed already uploaded (nightly sync)")
     ap.add_argument("--unheard-only", action="store_true",
@@ -173,8 +262,15 @@ def main():
     a = ap.parse_args()
     if a.refresh:
         return refresh()
+    if a.opml and not a.nation and not a.min:
+        path, n = write_opml()
+        return print(f"Wrote {path.relative_to(ROOT)} with {n} feeds (private; do not share).")
+    if a.families:
+        return all_families(a.unheard_only, a.upload)
+    if a.min and not a.nation:
+        return many(a.min, a.unheard_only, a.upload)
     if not a.nation:
-        ap.error("--nation is required unless --refresh")
+        ap.error("--nation is required unless --refresh, --min or --opml")
     rows, missing, n_club, n_unmatched = build(a.nation, not a.unheard_only)
     slug, text = rss(a.nation, rows)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -191,6 +287,48 @@ def main():
         print(f"Written: .claude/feeds/{slug}.xml (private; not uploaded)")
 
 
+def many(minimum, unheard_only, do_upload):
+    eps = json.loads((ROOT / "data/episodes.json").read_text())["episodes"]
+    count = {}
+    for e in eps:
+        if e.get("jk") != "x":
+            for n in e.get("c") or []:
+                count[n] = count.get(n, 0) + 1
+    nations = sorted((n for n, c in count.items() if c >= minimum), key=lambda n: -count[n])
+    print(f"{len(nations)} nations with {minimum}+ episodes.")
+    for nation in nations:
+        try:
+            rows, missing, _, _ = build(nation, not unheard_only)
+            slug, text = rss(nation, rows)
+            (OUT / f"{slug}.xml").write_text(text)
+            done = "uploaded" if do_upload and upload(slug, text, nation, unheard_only) else "built"
+            print(f"  {nation}: {done}, {len(rows)} episodes"
+                  + (f"; no Club episode for: {'; '.join(missing)}" if missing else ""))
+        except Exception as ex:
+            print(f"  {nation}: FAILED ({type(ex).__name__}: {ex})")
+    if do_upload:
+        path, n = write_opml()
+        print(f"Wrote {path.relative_to(ROOT)} with {n} feeds (private; do not share).")
+
+
+def all_families(unheard_only, do_upload):
+    names = family_tree()["fams"] + [OTHER]
+    print(f"{len(names)} family feeds.")
+    for fam in names:
+        try:
+            rows, missing, _, _ = build(fam, not unheard_only, family=fam)
+            slug, text = rss(fam, rows)
+            (OUT / f"{slug}.xml").write_text(text)
+            done = "uploaded" if do_upload and upload(slug, text, fam, unheard_only, family=True) else "built"
+            print(f"  {fam}: {done}, {len(rows)} episodes"
+                  + (f"; no Club episode for {len(missing)}: {'; '.join(missing)}" if missing else ""))
+        except Exception as ex:
+            print(f"  {fam}: FAILED ({type(ex).__name__}: {ex})")
+    if do_upload:
+        path, n = write_opml()
+        print(f"Wrote {path.relative_to(ROOT)} with {n} feeds (private; do not share).")
+
+
 def refresh():
     """Rebuild each uploaded feed; upload only when its content changed. Prints no addresses."""
     feeds = _feeds()
@@ -200,13 +338,14 @@ def refresh():
     for slug, f in feeds.items():
         nation = f.get("nation") or slug.replace("-", " ").title()
         try:
-            rows, missing, _, _ = build(nation, not f.get("unheard_only"))
+            fam = nation if f.get("family") else None
+            rows, missing, _, _ = build(nation, not f.get("unheard_only"), family=fam)
             _, text = rss(nation, rows)
             path = OUT / f"{slug}.xml"
             if path.exists() and path.read_text() == text:
                 print(f"History feed {nation}: unchanged ({len(rows)} episodes).")
                 continue
-            upload(slug, text, nation, bool(f.get("unheard_only")))
+            upload(slug, text, nation, bool(f.get("unheard_only")), family=bool(fam))
             path.write_text(text)
             print(f"History feed {nation}: uploaded ({len(rows)} episodes, {len(missing)} with no Club episode).")
         except Exception as ex:  # keep going; one feed failing must not stop the rest

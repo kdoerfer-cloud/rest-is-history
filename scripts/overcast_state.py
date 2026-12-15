@@ -27,7 +27,15 @@ EXPORT = "https://overcast.fm/account/export_opml/extended"
 SHOW = "rest is history"            # podcast titles containing this (the Club feed, the public one)
 # Club titles that no rule can tie to the public feed; checked by hand 2026-12-12.
 ALIASES = {"charlemagne pagan hunter p2": ["n524"],          # public: "Pagan Killer (Part 2)"
-           "crossing the rubicon": ["n134", "n135"]}          # Club merges the two public parts
+           "crossing the rubicon": ["n134", "n135"],          # Club merges the two public parts
+           # Club titles that differ from the public ones (checked 2026-12-15: lengths agree,
+           # Club 3-9 min shorter as adverts are cut)
+           "lee miller uncovering the horrors of world war two": ["n493"],
+           "the charge of the light brigade the siege of sebastopol p3": ["n723"],
+           "stalingrad pavlovs house and the red army p2": ["n215"],
+           "the first world war death in the trenches p1": ["n671"],
+           "the nazis in power the war on the jews p6": ["n409"],
+           "the french revolution liberty equality fraternity p6": ["n480"]}
 
 
 def _norm(t):
@@ -38,7 +46,8 @@ def _norm(t):
 
 
 def _n2(t):                                                    # Part/Ep/Episode N alike; 12 Days = "29 Dec"
-    t = re.sub(r"\b(part|ep|episode)\s+(\d+)\b", r"p\2", _norm(t))
+    t = re.sub(r"\b(part|ep|episode)\s*(\d+)\b", r"p\2", _norm(t))     # also "Ep2"
+    t = re.sub(r"\bjr\b\s*", "", t)                                # "Martin Luther King Jr."
     return re.sub(r"^(12 days|\d{1,2} dec)\s+", "", t).strip()
 
 
