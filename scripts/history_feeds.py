@@ -31,6 +31,7 @@ import overcast_state as oc
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / ".claude" / "feeds"
+SITE = "https://kdoerfer-cloud.github.io/rest-is-history"
 ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 
 
@@ -178,10 +179,16 @@ def rss(nation, rows):
     out = ['<?xml version="1.0" encoding="UTF-8"?>',
            f'<rss version="2.0" xmlns:itunes="{ITUNES}">', "<channel>",
            f"<title>{escape('History in order: ' + nation)}</title>",
-           "<link>https://kdoerfer-cloud.github.io/rest-is-history/</link>",
+           f"<link>{SITE}/</link>",
            f"<description>{escape('The Rest Is History episodes about ' + nation + ', in historical order. Private feed.')}</description>",
            "<language>en</language>", "<itunes:type>serial</itunes:type>",
+           "<itunes:author>The Rest Is History</itunes:author>",
            "<itunes:block>Yes</itunes:block>"]
+    if (ROOT / "covers" / f"{slug}.jpg").exists():        # made by scripts/make_covers.py, served by the site
+        art = f"{SITE}/covers/{slug}.jpg"
+        out += [f'<itunes:image href="{art}"/>',
+                f"<image><url>{art}</url><title>{escape('History in order: ' + nation)}</title>"
+                f"<link>{SITE}/</link></image>"]
     for i, (e, it) in enumerate(rows, 1):
         when = format_datetime(base + timedelta(days=i))
         yr = lambda y: f"{-y} BC" if y < 0 else str(y)
