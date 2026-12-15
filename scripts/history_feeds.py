@@ -121,7 +121,7 @@ def rss(nation, rows):
     return slug, "\n".join(x for x in out if x)
 
 
-GISTS = OUT / "gists.json"   # nation slug -> gist id; local, git-ignored
+GISTS = OUT / "gists.json"   # slug -> {"id", "nation", "unheard_only"}; local, git-ignored
 
 
 def _gist_key():
@@ -133,12 +133,17 @@ def _gist_key():
     return r.stdout.strip()
 
 
-def upload(slug, text):
-    """Create or update a SECRET gist holding the feed. Returns the raw URL. Never prints the key."""
+def _feeds():
     ids = json.loads(GISTS.read_text()) if GISTS.exists() else {}
+    return {k: (v if isinstance(v, dict) else {"id": v}) for k, v in ids.items()}
+
+
+def upload(slug, text, nation, unheard_only=False):
+    """Create or update a SECRET gist holding the feed. Returns the raw URL. Never prints the key."""
+    ids = _feeds()
     fname = f"history-{slug}.xml"
     body = {"files": {fname: {"content": text}}}
-    gid = ids.get(slug)
+    gid = ids.get(slug, {}).get("id")
     if gid:
         url, method = f"https://api.github.com/gists/{gid}", "PATCH"
     else:
@@ -151,7 +156,7 @@ def upload(slug, text):
         g = json.load(r)
     if g.get("public"):
         sys.exit("Gist came back PUBLIC; stopping. Delete it on GitHub.")
-    ids[slug] = g["id"]
+    ids[slug] = {"id": g["id"], "nation": nation, "unheard_only": unheard_only}
     GISTS.write_text(json.dumps(ids, indent=1))
     owner = g["owner"]["login"]
     return f"https://gist.githubusercontent.com/{owner}/{g['id']}/raw/{fname}"
@@ -159,11 +164,17 @@ def upload(slug, text):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--nation", required=True)
+    ap.add_argument("--nation")
+    ap.add_argument("--refresh", action="store_true",
+                    help="rebuild and re-upload every feed already uploaded (nightly sync)")
     ap.add_argument("--unheard-only", action="store_true",
                     help="leave out episodes already heard (default: include everything)")
     ap.add_argument("--upload", action="store_true", help="put the feed in a secret gist")
     a = ap.parse_args()
+    if a.refresh:
+        return refresh()
+    if not a.nation:
+        ap.error("--nation is required unless --refresh")
     rows, missing, n_club, n_unmatched = build(a.nation, not a.unheard_only)
     slug, text = rss(a.nation, rows)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -175,9 +186,31 @@ def main():
     for t in missing:
         print(f"  missing: {t}")
     if a.upload:
-        print(f"Uploaded. Add this address in Overcast: {upload(slug, text)}")
+        print(f"Uploaded. Add this address in Overcast: {upload(slug, text, a.nation, a.unheard_only)}")
     else:
         print(f"Written: .claude/feeds/{slug}.xml (private; not uploaded)")
+
+
+def refresh():
+    """Rebuild each uploaded feed; upload only when its content changed. Prints no addresses."""
+    feeds = _feeds()
+    if not feeds:
+        print("History feeds: none uploaded yet.")
+        return
+    for slug, f in feeds.items():
+        nation = f.get("nation") or slug.replace("-", " ").title()
+        try:
+            rows, missing, _, _ = build(nation, not f.get("unheard_only"))
+            _, text = rss(nation, rows)
+            path = OUT / f"{slug}.xml"
+            if path.exists() and path.read_text() == text:
+                print(f"History feed {nation}: unchanged ({len(rows)} episodes).")
+                continue
+            upload(slug, text, nation, bool(f.get("unheard_only")))
+            path.write_text(text)
+            print(f"History feed {nation}: uploaded ({len(rows)} episodes, {len(missing)} with no Club episode).")
+        except Exception as ex:  # keep going; one feed failing must not stop the rest
+            print(f"History feed {nation}: FAILED ({type(ex).__name__}: {ex})")
 
 
 if __name__ == "__main__":
